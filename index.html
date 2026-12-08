@@ -854,7 +854,10 @@ async function writeConfigRow(payload) {
 async function saveConfig(opts = {}) {
   try {
     const ok = await writeConfigRow(configPayload());
-    historyCache = null;
+    // Deliberately NOT clearing historyCache: the config row is filtered
+    // out of it, so a settings write cannot change workout history.
+    // Clearing it forced a full re-read of every workout on every week
+    // tap and every toggle.
     if (!ok) { showToast('Settings NOT saved — try again'); configNote = 'Last save did not persist.'; return false; }
     configNote = '';
     if (!opts.silent) showToast('Settings saved ✓');
