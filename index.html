@@ -1422,7 +1422,22 @@ function syncScheduleBtn() {
 }
 
 async function saveSettings() {
-  TM_FIELDS.forEach(([id, lift]) => { const el = document.getElementById(`tm-${id}`); config.tms[lift] = parseFloat(el.value) || 0; });
+  // A blank field must not wipe a real training max. Blank means
+  // "untested" only for lifts with no default TM (front squat, RDL);
+  // for the main lifts it means "leave this one as it is", because a
+  // stored 0 is read back as the default and the change would be
+  // invisible.
+  const keptTMs = [];
+  TM_FIELDS.forEach(([id, lift]) => {
+    const el = document.getElementById(`tm-${id}`);
+    if (!el) return;
+    const raw = String(el.value == null ? '' : el.value).trim();
+    const v = parseFloat(raw);
+    const isMainTM = TM_DEFAULTS[lift] > 0;
+    if (v > 0) { config.tms[lift] = v; return; }
+    if (isMainTM) { keptTMs.push(lift); }            // blank / 0 / junk
+    else { config.tms[lift] = 0; }                   // untested lift
+  });
   DAY_ORDER.forEach(d => {
     config.assistTargets[d] = config.assistTargets[d] || {};
     ASSIST_IDS.forEach(id => {
@@ -1437,6 +1452,7 @@ async function saveSettings() {
   config.bar = parseFloat(document.getElementById('bar-weight').value) || 45;
   PLATE_DENOMS.forEach(d => { const el = document.getElementById(plateId(d)); const v = parseInt(el.value); config.plates[String(d)] = isNaN(v) ? 0 : v; });
   await saveConfig();
+  if (keptTMs.length) showToast(`Left unchanged (blank): ${keptTMs.join(', ')}`);
   logState = {};
   switchTab('log');
   selectDay(currentDay);
