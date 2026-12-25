@@ -403,10 +403,10 @@
 <div class="screen" id="screen-settings">
   <div class="settings-intro">Your <b>Training Max</b> is about 90% of your true 1-rep max. Every weight is calculated from these — main sets from the main lift's TM, and <b>BBB volume from the volume lift's own TM</b>.</div>
   <div class="setting-card">
-    <div class="setting-row"><label>Overhead Press</label><input id="tm-ohp" type="number" inputmode="decimal" placeholder="lb"></div>
-    <div class="setting-row"><label>Bench Press</label><input id="tm-bench" type="number" inputmode="decimal" placeholder="lb"></div>
-    <div class="setting-row"><label>Squat</label><input id="tm-squat" type="number" inputmode="decimal" placeholder="lb"></div>
-    <div class="setting-row"><label>Deadlift</label><input id="tm-dl" type="number" inputmode="decimal" placeholder="lb"></div>
+    <div class="setting-row"><label>Overhead Press<span class="at-why" id="tmsrc-ohp"></span></label><input id="tm-ohp" type="number" inputmode="decimal" placeholder="lb"></div>
+    <div class="setting-row"><label>Bench Press<span class="at-why" id="tmsrc-bench"></span></label><input id="tm-bench" type="number" inputmode="decimal" placeholder="lb"></div>
+    <div class="setting-row"><label>Squat<span class="at-why" id="tmsrc-squat"></span></label><input id="tm-squat" type="number" inputmode="decimal" placeholder="lb"></div>
+    <div class="setting-row"><label>Deadlift<span class="at-why" id="tmsrc-dl"></span></label><input id="tm-dl" type="number" inputmode="decimal" placeholder="lb"></div>
     <div class="setting-row"><label>Front Squat<span class="at-why">untested — 95 lb until set</span></label><input id="tm-fsq" type="number" inputmode="decimal" placeholder="untested"></div>
     <div class="setting-row"><label>Romanian Deadlift<span class="at-why">untested — 125 lb until set</span></label><input id="tm-rdl" type="number" inputmode="decimal" placeholder="untested"></div>
     <div class="setting-row"><label>Cycle<span class="at-why">sets BBB %: 1 → 55%, 2 → 57.5%, 3+ → 60%</span></label><input id="cycle-num" type="number" inputmode="numeric" min="1" placeholder="1"></div>
@@ -695,6 +695,9 @@ const DEFAULT_PLATES = { '45':2, '35':2, '25':2, '10':2, '5':8, '2.5':4 };
 let config = { tms: { ...TM_DEFAULTS }, week: 1, cycle: 1, cycleStartedAt: 0, schedule: '4day',
   bar: 45, plates: { ...DEFAULT_PLATES },
   assistTargets: {}, skipped: {}, inSeason: false };
+let tmSource = {};   // lift -> 'stored' | 'derived' | 'default'
+let tmBasis = {};    // lift -> what a derived value was rebuilt from
+Object.keys(TM_DEFAULTS).forEach(k => { tmSource[k] = 'default'; });
 let configRowCount = 0;      // >1 means duplicate config rows were found
 let configLoadOk = false;    // false means we must NOT create a replacement row
 let configNote = '';         // surfaced in Settings
@@ -769,9 +772,54 @@ async function getHistory(force = false) {
   } catch(e) { console.error('Failed to load history', e); return []; }
 }
 
+// Rebuild a training max from real logged work rather than falling back
+// to the program's starting number. The main-lift weights are prescribed
+// percentages, so when the session's week is known the TM is recovered
+// exactly; otherwise estimate a 1RM from the top set and take 90%.
+// Only main lifts: front squat and RDL log BBB volume work, which is
+// 55-60% of a TM and would badly under-read as a max.
+function estimateTMFromHistory(history, lift) {
+  for (const entry of history || []) {                    // newest first
+    const ex = (entry.exercises || []).find(e => e.name === lift);   // exact: excludes "<lift> (BBB)"
+    if (!ex) continue;
+    const work = (ex.sets || []).filter(x => !x.warmup && parseFloat(x.weight) > 0);
+    if (!work.length) continue;
+    const top = work.reduce((a, b) => parseFloat(b.weight) > parseFloat(a.weight) ? b : a);
+    const w = parseFloat(top.weight);
+    const when = fmt(entry.created_at);
+    const scheme = WEEK_SCHEMES[normWeek(entry.week)];
+    if (scheme && scheme.work.length) {
+      const topPct = scheme.work[scheme.work.length - 1][0];
+      return { tm: roundTo5(w / (topPct / 100)), basis: `${w} lb at ${topPct}%, ${when}` };
+    }
+    const reps = parseInt(top.reps) || 5;
+    return { tm: roundTo5(0.9 * e1rm(w, reps)), basis: `${w}×${reps}, ${when}` };
+  }
+  return null;
+}
+
+function applyDerivedTMs(history) {
+  const rebuilt = [];
+  Object.keys(TM_DEFAULTS).forEach(lift => {
+    if (tmSource[lift] === 'stored') return;      // a real saved value always wins
+    if (!TM_DEFAULTS[lift]) return;               // untested lifts keep their fixed start load
+    const est = estimateTMFromHistory(history, lift);
+    if (!est || !est.tm) return;
+    config.tms[lift] = est.tm;
+    tmSource[lift] = 'derived';
+    tmBasis[lift] = est.basis;
+    rebuilt.push(`${lift} ${est.tm}`);
+  });
+  return rebuilt;
+}
+
 function applyConfigObject(c) {
   const tms = { ...TM_DEFAULTS };
-  Object.entries(c.tms || {}).forEach(([k, v]) => { if (parseFloat(v) > 0) tms[k] = parseFloat(v); });
+  tmSource = {}; tmBasis = {};
+  Object.keys(TM_DEFAULTS).forEach(k => { tmSource[k] = 'default'; });
+  Object.entries(c.tms || {}).forEach(([k, v]) => {
+    if (parseFloat(v) > 0) { tms[k] = parseFloat(v); tmSource[k] = 'stored'; }
+  });
   config = { tms, week: normWeek(c.week || 1), cycle: parseInt(c.cycle) || 1, cycleStartedAt: c.cycleStartedAt || 0,
     schedule: c.schedule === '3day' ? '3day' : '4day', bar: c.bar || 45,
     plates: { ...DEFAULT_PLATES, ...(c.plates || {}) }, assistTargets: normAssistTargets(c.assistTargets),
@@ -1349,7 +1397,16 @@ function selectWeek(w) {
 
 // ── Settings ──────────────────────────────────────────────────────
 function openSettings() {
-  TM_FIELDS.forEach(([id, lift]) => { const el = document.getElementById(`tm-${id}`); if (el) el.value = config.tms[lift] || ''; });
+  TM_FIELDS.forEach(([id, lift]) => {
+    const el = document.getElementById(`tm-${id}`);
+    if (el) el.value = config.tms[lift] || '';
+    const src = document.getElementById(`tmsrc-${id}`);
+    if (src) {
+      src.textContent = tmSource[lift] === 'stored' ? 'saved by you'
+        : tmSource[lift] === 'derived' ? `rebuilt from ${tmBasis[lift]}`
+        : 'program starting value';
+    }
+  });
   renderAssistTargetSettings();
   const csl = document.getElementById('cycleStartLabel');
   if (csl) csl.textContent = config.cycleStartedAt ? `currently since ${fmt(config.cycleStartedAt)}` : 'all logged sessions count';
@@ -1422,7 +1479,22 @@ function syncScheduleBtn() {
 }
 
 async function saveSettings() {
-  TM_FIELDS.forEach(([id, lift]) => { const el = document.getElementById(`tm-${id}`); config.tms[lift] = parseFloat(el.value) || 0; });
+  // A blank field must not wipe a real training max. Blank means
+  // "untested" only for lifts with no default TM (front squat, RDL);
+  // for the main lifts it means "leave this one as it is", because a
+  // stored 0 is read back as the default and the change would be
+  // invisible.
+  const keptTMs = [];
+  TM_FIELDS.forEach(([id, lift]) => {
+    const el = document.getElementById(`tm-${id}`);
+    if (!el) return;
+    const raw = String(el.value == null ? '' : el.value).trim();
+    const v = parseFloat(raw);
+    const isMainTM = TM_DEFAULTS[lift] > 0;
+    if (v > 0) { config.tms[lift] = v; return; }
+    if (isMainTM) { keptTMs.push(lift); }            // blank / 0 / junk
+    else { config.tms[lift] = 0; }                   // untested lift
+  });
   DAY_ORDER.forEach(d => {
     config.assistTargets[d] = config.assistTargets[d] || {};
     ASSIST_IDS.forEach(id => {
@@ -1437,6 +1509,7 @@ async function saveSettings() {
   config.bar = parseFloat(document.getElementById('bar-weight').value) || 45;
   PLATE_DENOMS.forEach(d => { const el = document.getElementById(plateId(d)); const v = parseInt(el.value); config.plates[String(d)] = isNaN(v) ? 0 : v; });
   await saveConfig();
+  if (keptTMs.length) showToast(`Left unchanged (blank): ${keptTMs.join(', ')}`);
   logState = {};
   switchTab('log');
   selectDay(currentDay);
@@ -1782,6 +1855,8 @@ document.getElementById('todayDate').textContent = new Date().toLocaleDateString
 (async () => {
   await getConfig();
   const history = await getHistory();
+  const rebuilt = applyDerivedTMs(history);
+  if (rebuilt.length) showToast(`Rebuilt from your logs: ${rebuilt.join(', ')}`);
   const nu = nextUp(history);
   currentWeek = nu.week;
   setWeekPills();
